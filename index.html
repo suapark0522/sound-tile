@@ -1,0 +1,269 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+    <meta charset="UTF-8">
+    <title>FLO 3D Visualizer (Low Sensitivity)</title>
+    <style>
+        body {
+            margin: 0;
+            background-color: #000;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            height: 100vh;
+            overflow: hidden;
+            font-family: 'Pretendard', sans-serif;
+        }
+
+        /* 컨트롤 패널 */
+        #overlay {
+            position: absolute;
+            top: 0; left: 0; width: 100%; height: 100%;
+            background: rgba(0,0,0,0.85);
+            display: flex;
+            flex-direction: column;
+            justify-content: center;
+            align-items: center;
+            z-index: 1000;
+            color: white;
+            transition: opacity 0.6s ease;
+            backdrop-filter: blur(5px);
+        }
+        button {
+            padding: 18px 45px;
+            font-size: 18px;
+            background: transparent;
+            border: 2px solid #00D4FF;
+            color: #00D4FF;
+            cursor: pointer;
+            border-radius: 50px;
+            font-weight: 700;
+            text-transform: uppercase;
+            letter-spacing: 2px;
+            transition: 0.3s;
+            box-shadow: 0 0 15px rgba(0, 212, 255, 0.3);
+        }
+        button:hover {
+            background: #00D4FF;
+            color: #000;
+            box-shadow: 0 0 40px #00D4FF;
+        }
+
+        /* 3D 씬 */
+        .scene {
+            perspective: 1200px;
+            width: 100%;
+            height: 100%;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+        }
+
+        /* 그리드 바닥 */
+        .grid {
+            display: grid;
+            grid-template-columns: repeat(16, 1fr);
+            gap: 8px;
+            width: 600px;
+            height: 600px;
+            transform-style: preserve-3d;
+            transform: rotateX(60deg) rotateZ(35deg); 
+        }
+
+        /* 개별 타일 래퍼 */
+        .cube-wrap {
+            position: relative;
+            width: 100%;
+            height: 100%;
+            transform-style: preserve-3d;
+            /* 움직임을 좀 더 묵직하게 설정 (0.1s -> 0.15s) */
+            transition: transform 0.15s cubic-bezier(0.1, 0.7, 1.0, 0.1); 
+        }
+
+        .face {
+            position: absolute;
+            width: 100%;
+            height: 100%;
+            backface-visibility: hidden;
+        }
+
+        /* 윗면 */
+        .face-top {
+            transform: translateZ(0px);
+            background-color: #1a1a1a;
+            border: 1px solid rgba(0, 212, 255, 0.15);
+            box-shadow: 0 0 5px rgba(0, 0, 0, 0.8) inset; 
+            transition: background-color 0.1s, box-shadow 0.1s;
+        }
+
+        /* 옆면 (기둥) */
+        .face-front {
+            height: 300px;
+            transform-origin: top;
+            transform: rotateX(-90deg);
+            background: linear-gradient(to bottom, #111 0%, #000 90%);
+            border-left: 1px solid rgba(255,255,255,0.05);
+        }
+        .face-right {
+            width: 300px;
+            height: 100%;
+            transform-origin: left;
+            transform: rotateY(90deg);
+            background: linear-gradient(to right, #0a0a0a 0%, #000 90%);
+            border-top: 1px solid rgba(255,255,255,0.05);
+        }
+
+    </style>
+</head>
+<body>
+
+    <div id="overlay">
+        <h1 style="color:white; font-size:32px; margin-bottom:10px; text-shadow: 0 0 20px #00D4FF;">FLO 3D STAGE</h1>
+        <p style="color:#aaa; margin-bottom:40px;">민감도 조정됨 (Stable Ver)</p>
+        <button onclick="initAudio()">START EXPERIENCE</button>
+    </div>
+
+    <div class="scene">
+        <div class="grid" id="grid"></div>
+    </div>
+
+    <script>
+        const grid = document.getElementById('grid');
+        const gridSize = 16; 
+        const cubes = [];
+        
+        for (let i = 0; i < gridSize * gridSize; i++) {
+            const wrap = document.createElement('div');
+            wrap.className = 'cube-wrap';
+
+            const top = document.createElement('div');
+            top.className = 'face face-top';
+
+            const front = document.createElement('div');
+            front.className = 'face face-front';
+
+            const right = document.createElement('div');
+            right.className = 'face face-right';
+
+            wrap.appendChild(top);
+            wrap.appendChild(front);
+            wrap.appendChild(right);
+            grid.appendChild(wrap);
+
+            const x = i % gridSize;
+            const y = Math.floor(i / gridSize);
+            const cx = gridSize / 2 - 0.5;
+            const cy = gridSize / 2 - 0.5;
+            const dist = Math.sqrt((x - cx)**2 + (y - cy)**2);
+
+            cubes.push({
+                element: wrap,
+                top: top,
+                front: front,
+                right: right,
+                dist: dist,
+                freqIndex: Math.floor(Math.random() * 50), // 저음역대 위주로 매핑하여 안정감 확보
+            });
+        }
+
+        let audioCtx, analyser, dataArray, source;
+        let isRunning = false;
+
+        async function initAudio() {
+            try {
+                const overlay = document.getElementById('overlay');
+                overlay.style.opacity = '0';
+                setTimeout(() => overlay.style.display = 'none', 600);
+
+                audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+                analyser = audioCtx.createAnalyser();
+                analyser.fftSize = 1024; // 해상도를 높여서 정밀도 향상
+                
+                // [수정 포인트 1] 스무딩 대폭 강화 (0.7 -> 0.85)
+                // 값이 급격하게 튀지 않고 부드럽게 오르내리게 함
+                analyser.smoothingTimeConstant = 0.85; 
+
+                const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+                source = audioCtx.createMediaStreamSource(stream);
+                source.connect(analyser);
+
+                dataArray = new Uint8Array(analyser.frequencyBinCount);
+                isRunning = true;
+                render();
+
+            } catch(e) {
+                alert("마이크 권한이 필요합니다.");
+            }
+        }
+
+        let time = 0;
+
+        function render() {
+            if (!isRunning) return;
+            requestAnimationFrame(render);
+            time += 0.03;
+
+            analyser.getByteFrequencyData(dataArray);
+
+            let sum = 0;
+            for(let i=0; i<dataArray.length; i++) sum += dataArray[i];
+            const avgVol = sum / dataArray.length;
+
+            cubes.forEach((cube, idx) => {
+                // 기본 잔물결 (변함없음)
+                const wave = Math.sin(cube.dist - time * 2) * 5; 
+
+                // 소리 값 가져오기
+                let rawVal = dataArray[cube.freqIndex];
+                
+                // [수정 포인트 2] 노이즈 게이트 적용 (Threshold: 50)
+                // 0~255 값 중 50 이하는 아예 0으로 무시 (잡음 제거)
+                let audioVal = 0;
+                if (rawVal > 50) {
+                    audioVal = rawVal - 50; // 50을 뺀 값부터 시작해서 튀는 현상 방지
+                }
+
+                // [수정 포인트 3] 반응 강도 낮춤 (Multiplier: 0.8)
+                // 기존 1.5배에서 0.8배로 줄여서 너무 높게 튀지 않게 함
+                const activeHeight = (audioVal * 0.8); 
+
+                const finalHeight = wave + activeHeight;
+
+                // [색상 로직]
+                // 민감도를 낮췄으므로 색상 변화 임계값도 재조정
+                const heat = Math.min(1, (activeHeight / 150) + (avgVol / 200));
+                
+                let r, g, b;
+                
+                // 평소 (Cool Zone)
+                if (heat < 0.3) {
+                    const waveColor = Math.sin(cube.dist * 0.5 - time) * 0.5 + 0.5;
+                    r = Math.floor(0 + (98 - 0) * waveColor);
+                    g = Math.floor(212 + (0 - 212) * waveColor);
+                    b = Math.floor(255 + (234 - 255) * waveColor);
+                } 
+                // 소리 날 때 (Hot Zone)
+                else {
+                    r = 255;
+                    // 흰색->붉은색->검정색이 아니라 밝은 빛 유지
+                    g = Math.floor(200 * (1 - heat)); 
+                    b = Math.floor(200 * (1 - heat));
+                }
+
+                const color = `rgb(${r},${g},${b})`;
+
+                cube.element.style.transform = `translateZ(${Math.max(0, finalHeight)}px)`;
+                
+                cube.top.style.backgroundColor = color;
+                // 글로우 효과도 소리가 작을 땐 은은하게
+                const glowSize = 3 + (activeHeight / 8); 
+                cube.top.style.boxShadow = `0 0 ${glowSize}px ${color}, inset 0 0 10px rgba(0,0,0,0.5)`;
+
+                const sideColor = `rgba(${r},${g},${b}, 0.5)`;
+                cube.front.style.background = `linear-gradient(to bottom, ${sideColor}, black)`;
+                cube.right.style.background = `linear-gradient(to right, ${sideColor}, black)`;
+            });
+        }
+    </script>
+</body>
+</html>
